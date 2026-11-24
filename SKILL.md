@@ -306,6 +306,35 @@ Match the source unless the user asked for something specific. Common targets: `
 
 `grade` is a preset name or raw ffmpeg filter. `overlays` are rendered animation clips. `subtitles` is optional and applied LAST.
 
+## Styles — learn from reference videos (when the user has references)
+
+A *style* is the user's taste, learned from 3–5 videos they love and kept across projects: a measured profile plus rules you write, refined by every correction. It lives in a library outside any project (`$VIDEO_USE_STYLES`, default `~/video-use-styles/<name>/`), so one style serves every future edit.
+
+**Helper: `style.py`**
+
+- **`style.py learn <name> <url-or-file>...`** — downloads each reference with yt-dlp (cached), measures it, writes `references/<id>/analysis.json`, `shots.jpg` (one labelled frame per shot) and `hook.jpg` (first 3s), then aggregates into `measurements.json` and creates `profile.md` + `render.json` (or refreshes only the measured block of an existing profile — your rules are kept). Run it again with more links to extend a style. `--cookies-from-browser chrome` when Instagram/TikTok wants a sign-in; or have the user save the reel and pass the file. `--no-transcribe` skips Scribe (no speech numbers).
+- **`style.py check <name> <rendered.mp4>`** — measures an edit and prints a target-vs-actual table (LOW / HIGH / ok). `--transcript` or `--transcribe` to include speech numbers.
+- **`style.py list`**, **`style.py show <name>`**.
+- **`render.py --style <name>`** (or `"style": "<name>"` in the EDL) — applies the style's `render.json` captions: `chunk_words`, `chunk_max_words`, `chunk_min_s`, `chunk_pause_s`, `case` (`upper|natural|lower|title`), `force_style` (libass). Unset keys keep render.py's defaults.
+
+**What is measured vs what you must look at.** Measured: shot lengths and cuts/min, cut types (punch-in with scale, punch-out, jump, new shot), words/s, gaps between kept words (how hard pauses were cut), fillers, time to first word, hook and last line, loudness, music-bed level under speech, audio accents on cuts. Not measured: caption font/colour/position/words-on-screen, text overlays, B-roll, transitions, grade. Read those from `shots.jpg` and `hook.jpg` (`Read` the images; zoom in with `timeline_view.py` on the reference when a detail is unclear). Cut types and accents are heuristics — confirm them on the frames before writing a rule.
+
+**Creating a style** (when the user gives reference links or says "edit like these"):
+
+1. Ask for a name (e.g. `plotcurve-explainer`, `talking-head-tips`). One style per kind of video: do not blend a calm explainer and a hype reel into one profile.
+2. `style.py learn <name> <links...>`.
+3. Look at every `shots.jpg` and `hook.jpg`. Then fill `profile.md`: each rule concrete and numbered where a number exists ("median shot 2.4s, never hold a talking shot past 4s", "punch in ~1.25x on the payoff line of each beat", "captions 3 words, white bold with black outline, lower third, key word yellow", "whoosh only on punch-ins", "end on the hook, no goodbye"). Where references disagree, write the range and say which way you lean.
+4. Mirror the caption look in `render.json` (`force_style` in libass terms, plus chunking and case).
+5. Show the user the rules in plain English and get a yes before using the style. They may want to keep or drop things.
+
+**Using a style.** At step 3 of the process, ask which style applies (`style.py list`) — or the user names it. `Read` its `profile.md` and treat the rules as the default answers to your strategy questions; still ask about what the material needs that the style doesn't cover. Name the style in the strategy you propose, set `"style"` in the EDL, and note it in `project.md`. The profile is the starting taste, not a cage: principle 5 still holds when the material calls for something else — say so in the strategy.
+
+**Self-eval addition.** After a style edit, run `style.py check <name> <preview>` and fix any LOW/HIGH that is not deliberate (a 20s piece will differ on length; cuts/min should not). Report the table with the preview.
+
+**Corrections update the style.** When the user corrects an edit, ask once whether it is a rule for the style or only for this video. If it is a rule: edit the matching rule in `profile.md` (change it, don't append a contradiction), mirror caption changes in `render.json`, and add a line under *Corrections from the user* and the *Changelog* with the date. Never edit the measured block by hand — re-run `learn` to change it.
+
+**References are for study only.** Never put a reference's footage, music or voice into an edit, and keep downloads inside the styles library. Their creators own them.
+
 ## Memory — `project.md`
 
 Append one section per session at `<edit>/project.md`:

@@ -17,6 +17,7 @@ Usage:
     python helpers/render.py <edl.json> -o preview.mp4 --preview
     python helpers/render.py <edl.json> -o final.mp4 --build-subtitles
     python helpers/render.py <edl.json> -o final.mp4 --no-subtitles
+    python helpers/render.py <edl.json> -o final.mp4 --build-subtitles --style my-reels
 """
 
 from __future__ import annotations
@@ -465,6 +466,37 @@ def chunk_words(words: list[dict]) -> list[list[dict]]:
     return chunks
 
 
+CAPTION_CASE = "upper"  # upper | natural | lower | title — a style's render.json can change it
+
+
+def apply_caption_case(text: str) -> str:
+    if CAPTION_CASE == "natural":
+        return text
+    if CAPTION_CASE == "lower":
+        return text.lower()
+    if CAPTION_CASE == "title":
+        return " ".join(w[:1].upper() + w[1:] for w in text.split(" "))
+    return text.upper()
+
+
+def apply_style(name_or_path: str) -> None:
+    """Apply a learned style's caption settings (style.py, render.json).
+
+    Overrides the module-level caption defaults, so chunk_words, build_master_srt
+    and the final composite pick them up without other changes.
+    """
+    global CHUNK_WORDS, CHUNK_MAX_WORDS, CHUNK_MIN_S, CHUNK_PAUSE_S, CAPTION_CASE, SUB_FORCE_STYLE
+    from style import load_render_settings  # same directory
+    caps = load_render_settings(name_or_path)["captions"]
+    CHUNK_WORDS = int(caps["chunk_words"])
+    CHUNK_MAX_WORDS = max(CHUNK_WORDS, int(caps["chunk_max_words"]))
+    CHUNK_MIN_S = float(caps["chunk_min_s"])
+    CHUNK_PAUSE_S = float(caps["chunk_pause_s"])
+    CAPTION_CASE = str(caps["case"]).lower()
+    SUB_FORCE_STYLE = str(caps["force_style"])
+    print(f"style {name_or_path}: captions {CHUNK_WORDS}-{CHUNK_MAX_WORDS} words, {CAPTION_CASE} case")
+
+
 def build_master_srt(edl: dict, edit_dir: Path, out_path: Path) -> None:
     """Build an output-timeline SRT from per-source transcripts.
 
@@ -504,7 +536,7 @@ def build_master_srt(edl: dict, edit_dir: Path, out_path: Path) -> None:
             text = re.sub(r"\s+", " ", text).strip()
             # Strip trailing punctuation for cleaner uppercase look
             text = text.rstrip(",;:")
-            text = text.upper()
+            text = apply_caption_case(text)
             entries.append((out_start, out_end, text))
 
         seg_offset += seg_duration
@@ -746,6 +778,12 @@ def main() -> None:
              "(falls back to 24 if it can't be probed). Pass e.g. --fps 30 or "
              "--fps 30000/1001 to force.",
     )
+    ap.add_argument(
+        "--style",
+        default=None,
+        help="Learned style (name in the styles library, or a style folder) whose render.json "
+             "sets caption chunking, case and look. Overrides the EDL's \"style\" field.",
+    )
     args = ap.parse_args()
 
     edl_path = args.edl.resolve()
@@ -755,6 +793,10 @@ def main() -> None:
     edl = json.loads(edl_path.read_text())
     edit_dir = edl_path.parent
     out_path = args.output.resolve()
+
+    style_name = args.style or edl.get("style")
+    if style_name:
+        apply_style(style_name)
 
     # 1. Extract per-segment (auto-grade per range if EDL grade is "auto")
     segment_paths = extract_all_segments(
