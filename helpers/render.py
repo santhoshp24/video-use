@@ -31,13 +31,16 @@ from fractions import Fraction
 from pathlib import Path
 
 try:
-    from grade import get_preset, auto_grade_for_clip  # same directory
+    from grade import get_preset, auto_grade_for_clip, lut_filter  # same directory
 except Exception:
     def get_preset(name: str) -> str:
         return ""
 
     def auto_grade_for_clip(video, start=0.0, duration=None, verbose=False):  # type: ignore
         return "eq=contrast=1.03:saturation=0.98", {}
+
+    def lut_filter(path, strength=1.0, base=None):  # type: ignore
+        raise RuntimeError("LUT support needs helpers/grade.py importable next to render.py")
 
 
 # -------- Subtitle style (bold-overlay, proven at 1920×1080 and 1080×1920) --
@@ -84,6 +87,28 @@ def resolve_grade_filter(grade_field: str | None) -> str:
             print(f"warning: unknown preset '{grade_field}', using as raw filter")
             return grade_field
     return grade_field
+
+
+def resolve_lut_filter(edl: dict, rng: dict, edit_dir: Path) -> str:
+    """The LUT filter for one EDL range, or "" for none.
+
+    Precedence: the range's own "lut", then edl["lut_by_source"][source] (or its
+    "*" entry), then edl["lut"]. A value is a path (or a bare name found in
+    $VIDEO_USE_LUT_DIR / ~/.video-use/luts) or {"file": ..., "strength": 0..1};
+    false or "none" switches the LUT off for that range. The LUT is applied AFTER
+    the "grade" field, per segment (same rule as the grade: never post-concat).
+    """
+    spec = rng.get("lut")
+    if spec is None:
+        by_src = edl.get("lut_by_source") or {}
+        spec = by_src.get(rng["source"], by_src.get("*"))
+    if spec is None:
+        spec = edl.get("lut")
+    if not spec or spec == "none":
+        return ""
+    if isinstance(spec, str):
+        spec = {"file": spec}
+    return lut_filter(spec["file"], float(spec.get("strength", 1.0)), base=edit_dir)
 
 
 def resolve_path(maybe_path: str, base: Path) -> Path:
@@ -374,6 +399,10 @@ def extract_all_segments(
         print(f"  [{i:02d}] {src_name}  {start:7.2f}-{end:7.2f}  ({duration:5.2f}s)  {note}")
         if is_auto:
             print(f"        grade: {seg_filter or '(none)'}")
+        lut_str = resolve_lut_filter(edl, r, edit_dir)
+        if lut_str:
+            print(f"        lut: {lut_str[:110]}")
+            seg_filter = ",".join(f for f in (seg_filter, lut_str) if f)
         extract_segment(src_path, start, duration, seg_filter, out_path, preview=preview, draft=draft, rate=out_rate)
         seg_paths.append(out_path)
 

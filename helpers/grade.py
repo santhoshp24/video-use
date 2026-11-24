@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -70,6 +71,64 @@ def get_preset(name: str) -> str:
             f"unknown preset '{name}'. Available: {', '.join(sorted(PRESETS))}"
         )
     return PRESETS[name]
+
+
+# -------- LUTs (.cube / .3dl / .dat / .m3d / .csp via ffmpeg lut3d) ----------
+#
+# A LUT is a look, and it assumes a specific input: a Rec.709 "creative" LUT
+# expects Rec.709 footage; a camera LUT (S-Log3, V-Log, C-Log, LogC, ...) expects
+# that camera's log footage. Pointing the wrong LUT at a clip is the usual reason
+# a LUT "looks wrong". render.py tone-maps HDR (HLG/PQ) sources to SDR before the
+# grade, so a Rec.709 LUT lands on a Rec.709 picture.
+#
+# Where LUT files are looked up when you give a bare name: $VIDEO_USE_LUT_DIR,
+# then ~/.video-use/luts/. Keep your library there (outside the repo).
+
+LUT_EXTS = {".cube", ".3dl", ".dat", ".m3d", ".csp"}
+
+
+def lut_search_dirs() -> list[Path]:
+    dirs: list[Path] = []
+    env = os.environ.get("VIDEO_USE_LUT_DIR")
+    if env:
+        dirs.append(Path(env).expanduser())
+    dirs.append(Path.home() / ".video-use" / "luts")
+    return dirs
+
+
+def find_lut(name: str | Path, base: Path | None = None) -> Path:
+    """Resolve a LUT: absolute path, else relative to `base`, the cwd, then the LUT dirs."""
+    p = Path(str(name)).expanduser()
+    if p.is_absolute():
+        candidates = [p]
+    else:
+        candidates = ([base / p] if base else []) + [Path.cwd() / p] + [d / p for d in lut_search_dirs()]
+    for c in candidates:
+        if c.is_file():
+            return c.resolve()
+    raise FileNotFoundError(
+        f"LUT not found: {name} (tried {', '.join(str(c) for c in candidates)})"
+    )
+
+
+def lut_filter(path: str | Path, strength: float = 1.0, base: Path | None = None) -> str:
+    """ffmpeg filter string that applies a LUT.
+
+    strength 1.0 is the LUT as authored. Below 1.0 the graded picture is blended
+    with the ungraded one (a LUT at 100% is often too heavy for skin tones).
+    The result is a self-contained single-input/single-output filter chain, so it
+    can be appended to any other grade with a comma.
+    """
+    if not 0.0 <= strength <= 1.0:
+        raise ValueError(f"LUT strength must be between 0 and 1, got {strength}")
+    lut = find_lut(path, base)
+    if lut.suffix.lower() not in LUT_EXTS:
+        raise ValueError(f"unsupported LUT type '{lut.suffix}' (ffmpeg lut3d reads: {', '.join(sorted(LUT_EXTS))})")
+    esc = lut.as_posix().replace(":", r"\:").replace("'", r"'\''")
+    core = f"lut3d=file='{esc}':interp=tetrahedral"
+    if strength >= 0.999:
+        return core
+    return f"split[lo_a][lo_b];[lo_b]{core}[lo_c];[lo_a][lo_c]blend=all_expr='A*(1-{strength:.3f})+B*{strength:.3f}'"
 
 
 # -------- Auto grade (data-driven, per-clip) --------------------------------
@@ -325,7 +384,33 @@ def main() -> None:
         action="store_true",
         help="List available presets and exit.",
     )
+    ap.add_argument(
+        "--lut",
+        type=str,
+        default=None,
+        help="Apply a LUT (.cube/.3dl/...) after the preset/auto/--filter grade. "
+             "Path, or a name found in $VIDEO_USE_LUT_DIR or ~/.video-use/luts.",
+    )
+    ap.add_argument(
+        "--lut-strength",
+        type=float,
+        default=1.0,
+        help="LUT strength 0..1 (default 1.0). Below 1.0 blends with the ungraded picture.",
+    )
+    ap.add_argument(
+        "--list-luts",
+        action="store_true",
+        help="List the LUT files found in the LUT directories and exit.",
+    )
     args = ap.parse_args()
+
+    if args.list_luts:
+        for d in lut_search_dirs():
+            found = sorted(p for p in d.glob("**/*") if p.suffix.lower() in LUT_EXTS) if d.is_dir() else []
+            print(f"{d}  ({'missing' if not d.is_dir() else f'{len(found)} LUT(s)'})")
+            for p in found:
+                print(f"  {p.relative_to(d)}")
+        return
 
     if args.list_presets:
         for name, f in PRESETS.items():
@@ -360,6 +445,10 @@ def main() -> None:
     else:
         # Auto mode (default)
         filter_string, _ = auto_grade_for_clip(args.input, verbose=True)
+
+    if args.lut:
+        lf = lut_filter(args.lut, args.lut_strength)
+        filter_string = ",".join(f for f in (filter_string, lf) if f)
 
     print(f"grading {args.input.name} → {args.output.name}")
     if filter_string:

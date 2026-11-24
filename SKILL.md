@@ -50,6 +50,7 @@ The skill lives in `video-use/`. User footage lives wherever they put it. All se
     ├── clips_graded/            ← per-segment extracts with grade + fades
     ├── master.srt               ← output-timeline subtitles
     ├── downloads/               ← yt-dlp outputs
+    ├── sfx/                     ← generated sound effects, cached by prompt
     ├── verify/                  ← debug frames / timeline PNGs
     ├── preview.mp4
     └── final.mp4
@@ -76,7 +77,8 @@ Helpers (`helpers/transcribe.py`, `helpers/render.py`, etc.) live alongside this
 - **`pack_transcripts.py --edit-dir <dir>`** — `transcripts/*.json` → `takes_packed.md` (phrase-level, break on silence ≥ 0.5s).
 - **`timeline_view.py <video> <start> <end>`** — filmstrip + waveform PNG. On-demand visual drill-down. **Not a scan tool** — use it at decision points, not constantly.
 - **`render.py <edl.json> -o <out>`** — per-segment extract → concat → overlays (PTS-shifted) → subtitles LAST. `--preview` for 720p fast. `--build-subtitles` to generate master.srt inline.
-- **`grade.py <in> -o <out>`** — ffmpeg filter chain grade. Presets + `--filter '<raw>'` for custom.
+- **`grade.py <in> -o <out>`** — ffmpeg filter chain grade. Presets + `--filter '<raw>'` for custom. `--lut file.cube [--lut-strength 0.7]` adds a LUT on top; `--list-luts` shows the library.
+- **`mix_audio.py <cut.mp4> -o <out>`** — music bed + sound effects onto a finished cut: music levelled against the dialogue and ducked under speech, effects placed so the hit lands on the visible frame, then ONE two-pass loudnorm. Needs a cut from `render.py --no-loudnorm`. `--dry-run` prints the plan. Effects can be generated with ElevenLabs only with `--generate` (spends credits).
 
 For animations, create `<edit>/animations/slot_<id>/` with `Bash` and spawn a sub-agent via the `Agent` tool.
 
@@ -87,7 +89,7 @@ For animations, create `<edit>/animations/slot_<id>/` with `Bash` and spawn a su
 3. **Converse.** Describe what you see in plain English. Ask questions *shaped by the material*. Collect: content type, target length/aspect, aesthetic/brand direction, pacing feel, must-preserve moments, must-cut moments, animation and grade preferences, subtitle needs. Do not use a fixed checklist — the right questions are different every time.
 4. **Propose strategy.** 4–8 sentences: shape, take choices, cut direction, animation plan, grade direction, subtitle style, length estimate. **Wait for confirmation.**
 5. **Execute.** Produce `edl.json` via the editor sub-agent brief. Drill into `timeline_view` at ambiguous moments. Build animations in parallel sub-agents. Apply grade per-segment. Compose via `render.py`.
-6. **Preview.** `render.py --preview`.
+6. **Preview.** `render.py --preview` (add `--no-loudnorm` if `mix_audio.py` will follow, so loudness is mastered once on the final mix).
 7. **Self-eval (before showing the user).** Run `timeline_view` on the **rendered output** (not the sources) at every cut boundary (±1.5s window). Check each image for:
    - Visual discontinuity / flash / jump at the cut
    - Waveform spike at the boundary (audio pop that slipped past the 30ms fade)
@@ -178,6 +180,8 @@ Mental model is ASC CDL. Per channel: `out = (in * slope + offset) ** power`, th
 For anything else — portraiture, nature, product, music video, documentary — invent your own chain. `grade.py --filter '<raw ffmpeg>'` accepts any filter string.
 
 Hard rules: apply **per-segment during extraction** (not post-concat, which re-encodes twice). Never go aggressive without testing skin tones.
+
+**LUTs.** `render.py` applies a `.cube` / `.3dl` LUT per segment, after the `grade` field. In the EDL: `"lut": "look.cube"` (or `{"file": "look.cube", "strength": 0.7}`) for everything, `"lut_by_source": {"A001": "slog3_to_709.cube", "*": "look.cube"}` when cameras differ, or `"lut"` on one range (`false` switches it off there). Bare names are looked up in `$VIDEO_USE_LUT_DIR`, then `~/.video-use/luts/`. A LUT assumes a specific input: a camera-log LUT on Rec.709 footage (or the reverse) looks wrong, so check the source's colour space first and `timeline_view` a frame before and after. Below 100% strength is often right for skin. HLG/PQ sources are tone-mapped to SDR before the grade, so use Rec.709 LUTs on them.
 
 ## Subtitles (when requested)
 
@@ -279,6 +283,8 @@ Sound is where generated videos sound cheap. Worked rules from launch edits:
 - **Master once:** mix to PCM, then two-pass loudnorm (-14 LUFS, true peak ≤ -1 dBTP) on the final mix. Then measure per section (see Self-eval).
 - **Music taste is the user's call.** Generated music defaults to "hype"; offer two contrasting beds and let the user listen. Don't claim a mix sounds good — you can only measure it.
 
+**Tooling: `mix_audio.py`** does the ducking, placement and mastering above. Render the cut with `render.py --no-loudnorm`, then `mix_audio.py cut.mp4 -o final.mp4 --music bed.mp3 --sfx "3.2=whoosh.wav" --sections "dialogue=0-12,end card=12-15"`. It levels the bed relative to speech (`--music-rel`, default -10 dB), ducks 13 dB under speech with lookahead, aligns each effect's attack to the visible frame (`attack=auto|peak|seconds`), masters once, and prints loudness plus RMS per section: report those numbers, since you cannot listen. Run `--dry-run` first and show the user the plan. For effects from text, put `{"t": ..., "prompt": ..., "duration": ...}` entries in `--sfx-list`; generation needs `--generate` and an ElevenLabs key, and results are cached in `<edit>/sfx/`. Music generation is not wired up: ask the user for a licensed bed.
+
 ## Output spec
 
 Match the source unless the user asked for something specific. Common targets: `1920×1080@24` cinematic, `1920×1080@30` screen content, `1080×1920@30` vertical social, `3840×2160@24` 4K cinema, `1080×1080@30` square. `render.py` defaults the scale to 1080p from any source; pass `--filter` or edit the extract command for other targets. Worth asking the user which delivery format matters.
@@ -304,7 +310,7 @@ Match the source unless the user asked for something specific. Common targets: `
 }
 ```
 
-`grade` is a preset name or raw ffmpeg filter. `overlays` are rendered animation clips. `subtitles` is optional and applied LAST.
+`grade` is a preset name or raw ffmpeg filter. `overlays` are rendered animation clips. `subtitles` is optional and applied LAST. `lut`, `lut_by_source` and a per-range `lut` are optional (see Color grade → LUTs).
 
 ## Styles — learn from reference videos (when the user has references)
 
