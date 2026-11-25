@@ -75,10 +75,32 @@ def expand_watermark(wm: dict | bool, output_duration: float) -> dict:
         merged.update(wm)
     start = float(merged.pop("from") or 0)
     to = merged.pop("to")
+    if to is not None and float(to) <= start:
+        raise ValueError(f"watermark: to ({to}) must be after from ({start})")
     end = float(to) if to is not None else output_duration
     merged["start_in_output"] = start
     merged["duration"] = end - start
     return merged
+
+
+def is_styled(entry: dict) -> bool:
+    """Uses any of the placement keys (as opposed to a legacy full-frame entry)."""
+    return bool(NEW_KEYS & entry.keys())
+
+
+def webm_decoder(path: Path) -> str:
+    """libvpx for VP8, libvpx-vp9 otherwise: the native decoders drop the alpha channel."""
+    import subprocess
+
+    try:
+        out = subprocess.run(
+            ["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=codec_name",
+             "-of", "default=nw=1:nk=1", str(path)],
+            capture_output=True, text=True, timeout=30,
+        )
+        return "libvpx" if out.stdout.strip() == "vp8" else "libvpx-vp9"
+    except (OSError, subprocess.SubprocessError):
+        return "libvpx-vp9"
 
 
 def check_overlay_alpha(path: Path) -> None:
@@ -151,12 +173,18 @@ def plan_overlays(overlays: list[dict], frame_w: int, frame_h: int, output_durat
     entries = ([expand_watermark(watermark, output_duration)] if watermark else []) + list(overlays)
     plan = OverlayPlan(out_label=base_label)
     current = base_label
-    for i, e in enumerate(entries, start=1):
-        path = resolve_file(str(e["file"]), edit_dir)
-        kind = classify(path)
+    i = 0
+    for e in entries:
         t = float(e["start_in_output"])
         end = min(t + float(e["duration"]), output_duration)
-        styled = kind == "svg" or bool(NEW_KEYS & e.keys())
+        if end <= t:
+            plan.warnings.append(f"{Path(str(e['file'])).name} skipped: its window starts at {t:.2f}s, "
+                                 f"at or after the end of the video ({output_duration:.2f}s)")
+            continue
+        i += 1
+        path = resolve_file(str(e["file"]), edit_dir)
+        kind = classify(path)
+        styled = kind == "svg" or is_styled(e)
         w_px, h_px = _px(e.get("width"), frame_w), _px(e.get("height"), frame_h)
 
         parts = [f"setpts=PTS-STARTPTS+{t}/TB"]
@@ -167,7 +195,7 @@ def plan_overlays(overlays: list[dict], frame_w: int, frame_h: int, output_durat
         if kind in ("svg", "image"):
             plan.inputs += ["-loop", "1", "-t", f"{end - t:.3f}", "-i", str(path)]
         elif path.suffix.lower() == ".webm":
-            plan.inputs += ["-c:v", "libvpx-vp9", "-i", str(path)]
+            plan.inputs += ["-c:v", webm_decoder(path), "-i", str(path)]
         else:
             plan.inputs += ["-i", str(path)]
 
@@ -226,6 +254,7 @@ def init_brand(src_files: list[Path], palette: list[str] | None, fonts: list[Pat
     data.setdefault("palette", [])
     names = sorted(p.name for p in (bd / "fonts").iterdir() if p.suffix.lower() in svg_still.FONT_EXTS)
     data["fonts"] = sorted(set(data.get("fonts") or []) | set(names))
+    data["font_families"] = svg_still.font_families(bd / "fonts")  # what to write in SVG font-family
     wm = data.setdefault("watermark", {})
     defaults = {k: v for k, v in WATERMARK_DEFAULTS.items() if k not in ("from", "to")}
     if src_files:

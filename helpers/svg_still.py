@@ -102,27 +102,42 @@ def find_chrome(explicit: str | None = None) -> Path:
                             + ", ".join(str(p) for p in cands))
 
 
-def _font_family(path: Path) -> str:
+def _font_info(path: Path) -> tuple[str, int, str]:
+    """(family, weight, style). Typographic family (name ID 16) first, so a font's
+    Regular and Bold files share one family and differ by weight, as CSS expects."""
     try:
         from fontTools.ttLib import TTFont
 
         with TTFont(str(path), lazy=True) as font:
-            name = font["name"].getDebugName(1)
-        if name:
-            return name
+            names = font["name"]
+            family = names.getDebugName(16) or names.getDebugName(1)
+            os2 = font["OS/2"] if "OS/2" in font else None
+            weight = int(os2.usWeightClass) if os2 else 400
+            italic = bool(os2.fsSelection & 1) if os2 else False
+        if family:
+            return family, weight, "italic" if italic else "normal"
     except Exception:  # noqa: BLE001 - any unreadable font falls back to its file name
         pass
-    return path.stem
+    return path.stem, 400, "normal"
+
+
+def _font_files(font_dir: Path) -> list[Path]:
+    if not font_dir.is_dir():
+        return []
+    return [f for f in sorted(font_dir.iterdir()) if f.suffix.lower() in FONT_EXTS]
+
+
+def font_families(font_dir: Path) -> list[str]:
+    """Family names to use in SVG font-family, one per family."""
+    return sorted({_font_info(f)[0] for f in _font_files(font_dir)})
 
 
 def font_faces(font_dir: Path) -> str:
-    if not font_dir.is_dir():
-        return ""
     rules = []
-    for f in sorted(font_dir.iterdir()):
-        if f.suffix.lower() in FONT_EXTS:
-            fam = _font_family(f).replace('"', "")
-            rules.append(f'@font-face{{font-family:"{fam}";src:url("{f.resolve().as_uri()}")}}')
+    for f in _font_files(font_dir):
+        fam, weight, style = _font_info(f)
+        rules.append(f'@font-face{{font-family:"{fam.replace(chr(34), "")}";font-weight:{weight};'
+                     f'font-style:{style};src:url("{f.resolve().as_uri()}")}}')
     return "\n".join(rules)
 
 

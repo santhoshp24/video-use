@@ -729,8 +729,10 @@ def build_final_composite(
         return
 
     width, height, duration = probe_video(base_path)
+    # Placed graphics (anchor/size/fade...) must be transparent; legacy full-frame
+    # entries render exactly as before, opaque clips included.
     for ov in overlays:
-        if not ov.get("opaque"):
+        if overlay_planner.is_styled(ov) and not ov.get("opaque"):
             overlay_planner.check_overlay_alpha(overlay_planner.resolve_file(str(ov["file"]), edit_dir))
     plan = overlay_planner.plan_overlays(overlays, width, height, duration, edit_dir,
                                          watermark=watermark, subtitles=has_subs)

@@ -163,6 +163,20 @@ class CaptionZone(Base):
         self.assertEqual(self.plan([{**e, "anchor": "bottom-left"}], subtitles=False).warnings, [])
 
 
+class Windows(Base):
+    def test_window_after_end_skipped_with_warning(self):
+        p = self.plan([{"file": "late.png", "start_in_output": 15, "duration": 2},
+                       {"file": "ok.png", "start_in_output": 1, "duration": 2}], dur=12)
+        self.assertEqual(p.inputs.count("-i"), 1)
+        self.assertTrue(p.inputs[-1].endswith("ok.png"))
+        self.assertTrue(any("late.png" in w for w in p.warnings), p.warnings)
+        self.assertIn("[1:v]", p.filters[0])
+
+    def test_watermark_to_before_from_rejected(self):
+        with self.assertRaises(ValueError):
+            ov.expand_watermark({"from": 5, "to": 3}, 10)
+
+
 class BrandInit(Base):
     def test_init_brand_creates_library(self):
         logo, white, font = self.svg("logo.svg"), self.svg("logo-white.svg"), self.d / "Brand.ttf"
@@ -175,6 +189,7 @@ class BrandInit(Base):
         self.assertEqual(data["watermark"]["file"], "brand:logo")
         self.assertEqual(data["palette"], ["#112233"])
         self.assertEqual(data["fonts"], ["Brand.ttf"])
+        self.assertEqual(data["font_families"], ["Brand"])  # unreadable font falls back to its file name
 
     def test_init_brand_keeps_existing_json(self):
         (self.brand / "brand.json").write_text(json.dumps({"watermark": {"opacity": 0.5}}))

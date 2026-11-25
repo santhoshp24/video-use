@@ -77,6 +77,23 @@ class Fonts(unittest.TestCase):
             self.assertIn("@font-face", css)
             self.assertIn("%20", css)
 
+    def test_font_faces_keep_weight_and_style(self):
+        win = Path("C:/Windows/Fonts")
+        files = [win / n for n in ("arial.ttf", "arialbd.ttf", "ariali.ttf")]
+        if not all(f.exists() for f in files):
+            self.skipTest("Arial regular/bold/italic not installed")
+        with tempfile.TemporaryDirectory() as t:
+            for f in files:
+                shutil.copy(f, Path(t) / f.name)
+            rules = ss.font_faces(Path(t)).splitlines()
+            by_file = {r.split("/")[-1].split('"')[0]: r for r in rules}
+            self.assertIn("font-weight:400", by_file["arial.ttf"])
+            self.assertIn("font-weight:700", by_file["arialbd.ttf"])
+            self.assertIn("font-style:italic", by_file["ariali.ttf"])
+            self.assertIn("font-style:normal", by_file["arialbd.ttf"])
+            self.assertTrue(all('font-family:"Arial"' in r for r in rules), rules)
+            self.assertEqual(ss.font_families(Path(t)), ["Arial"])
+
     def test_font_faces_missing_dir(self):
         self.assertEqual(ss.font_faces(Path("C:/definitely/not/here")), "")
 
