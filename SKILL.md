@@ -80,6 +80,8 @@ Helpers (`helpers/transcribe.py`, `helpers/render.py`, etc.) live alongside this
 - **`grade.py <in> -o <out>`** — ffmpeg filter chain grade. Presets + `--filter '<raw>'` for custom. `--lut file.cube [--lut-strength 0.7]` adds a LUT on top; `--list-luts` shows the library.
 - **`mix_audio.py <cut.mp4> -o <out>`** — music bed + sound effects onto a finished cut: music levelled against the dialogue and ducked under speech, effects placed so the hit lands on the visible frame, then ONE two-pass loudnorm. Needs a cut from `render.py --no-loudnorm`. `--dry-run` prints the plan. Effects can be generated with ElevenLabs only with `--generate` (spends credits).
 - **`gen_music.py --style "<prompt>" --instrumental --out-dir <edit>/music`** — generates a music bed with YuE2-3B on a hosted Hugging Face Space, for `mix_audio.py --music`. Sends nothing without `--generate`. Repeat `--style` for contrasting beds. Output is non-commercial (CC BY-NC 4.0).
+- **`svg_still.py <in.svg> -o <out.png> --width N`** — SVG to transparent PNG with headless Chrome, at an exact pixel size. `render.py` calls it for `.svg` overlays automatically; run it by hand to look at a graphic before rendering.
+- **`overlays.py init-brand <logo.svg>... [--palette "#hex,#hex"] [--font file.ttf]`** — stores the user's logos, palette and fonts once in the brand library (`~/video-use-brand/`, or `VIDEO_USE_BRAND`). The first logo is the default watermark.
 
 For animations, create `<edit>/animations/slot_<id>/` with `Bash` and spawn a sub-agent via the `Agent` tool.
 
@@ -96,6 +98,7 @@ For animations, create `<edit>/animations/slot_<id>/` with `Bash` and spawn a su
    - Waveform spike at the boundary (audio pop that slipped past the 30ms fade)
    - Subtitle hidden behind an overlay (Rule 1 violation)
    - Overlay misaligned or showing wrong frames (Rule 4 violation)
+   - Graphics: for every overlay window and the watermark, `Read` a frame from inside it. The graphic is present, sharp, where you placed it, inside the frame and not covering captions. `render.py` prints a warning for any graphic in the caption zone: look at that frame.
 
    Also sample: first 2s, last 2s, and 2–3 mid-points — check grade consistency, subtitle readability, overall coherence. Run `ffprobe` on the output to verify duration matches the EDL expectation.
 
@@ -216,7 +219,7 @@ Pick the engine per animation slot. Do not default to Remotion just because the 
 - **Manim** — formal diagrams, state machines, equation derivations, graph morphs. Read `skills/manim-video/SKILL.md` and its references for depth.
 - **PIL + PNG sequence + ffmpeg** — simple overlay cards: counters, typewriter text, single bar reveals, progressive draws. Fast to iterate, any aesthetic you want. The launch video used this.
 
-For HyperFrames slots, scaffold the slot inside `edit/animations/slot_<id>/` with `npx --yes hyperframes init . --example blank --non-interactive --skip-skills`, build the HTML composition there, run the HyperFrames checks that fit the slot (`lint`, `validate`, and a draft render when practical), then produce the final overlay video with `npx --yes hyperframes render . -o render.mp4` or `--format webm -o render.webm` when alpha is required. Point the EDL overlay `file` at the actual rendered path.
+For HyperFrames slots, scaffold the slot inside `edit/animations/slot_<id>/` with `npx --yes hyperframes init . --example blank --non-interactive --skip-skills`, build the HTML composition there, run the HyperFrames checks that fit the slot (`lint`, `validate`, and a draft render when practical), then produce the final overlay video with `npx --yes hyperframes render . -o render.mp4` or `--format webm -o render.webm` when alpha is required. Point the EDL overlay `file` at the actual rendered path. A `.webm`/`.mov` overlay without an alpha channel fails the render (it would show as an opaque box); set `"opaque": true` only for a clip that is meant to cover what's under it.
 
 For Remotion slots, keep the Remotion project isolated inside the same slot directory, scaffold with `npx create-video@latest` or install Remotion locally there, render the composition to `render.mp4` with the project-local `remotion render` command, and verify duration and dimensions with `ffprobe`.
 
@@ -274,6 +277,19 @@ This is one style. If the brand is warm and serif, use that. If it's colorful an
 
 One sub-agent = one file (unique filenames, parallel agents don't overwrite each other).
 
+## Vector graphics (when requested)
+
+Logos from the user's files, plus graphics you design for this video: lower-thirds, name tags, callout boxes, arrows and pointers, social icons, progress bars, explainer illustrations. You write them as SVG; still ones go straight into `overlays`, animated ones go through a HyperFrames slot. Both stay sharp at any output size because an SVG is rasterized at the exact pixels it covers.
+
+- **Watermark only when the user asks.** Never add one by default, and don't suggest it on every edit. When asked, use the `watermark` key; `brand.json` holds the defaults.
+- **Brand library first time.** The first time a logo is needed, ask for the logo files (and whether there's a version for dark and one for light footage), the palette, and font files. Run `overlays.py init-brand`. Later edits reuse it without asking again; refer to logos as `brand:<name>`.
+- **Palette and fonts come from the conversation or `brand.json`.** Never assume a default. Fonts in `~/video-use-brand/fonts/` are loaded for every graphic, so name the brand font in the SVG's `font-family`.
+- **Per-video graphics live in `<edit>/graphics/`** as SVG, one file per graphic (`lower_third_anna.svg`, `arrow_settings.svg`). Use a `viewBox` sized to the graphic, not the whole frame; position it with `anchor`/`margin` in the EDL.
+- **Animated: the same SVG, in a HyperFrames slot.** Inline the file from `graphics/` in the composition so still and animated versions match, put each part that moves in its own `<g id="...">`, render `--format webm -o render.webm`, and place it with the same overlay keys. Several slots: parallel sub-agents (Hard Rule 10). Sync the payoff to the spoken word like any animation.
+- **Keep clear of captions and platform UI.** With subtitles on, keep graphics out of the bottom ~20% (`render.py` warns). On 9:16, also keep off the right edge (like/comment buttons) and the bottom bar.
+- **Readable at 1×.** A lower-third is a name and a short role, not a sentence. Text in a graphic is on screen for seconds, not minutes.
+- **What you draw well:** flat and geometric design — shapes, icons, arrows, charts, layouts. For detailed illustration (characters, painterly art), offer Figma vector generation or ask the user for an SVG.
+
 ## Music and sound effects (when requested)
 
 Sound is where generated videos sound cheap. Worked rules from launch edits:
@@ -308,14 +324,19 @@ Match the source unless the user asked for something specific. Common targets: `
   ],
   "grade": "warm_cinematic",
   "overlays": [
-    {"file": "edit/animations/slot_1/render.mp4", "start_in_output": 0.0, "duration": 5.0}
+    {"file": "edit/animations/slot_1/render.mp4", "start_in_output": 0.0, "duration": 5.0},
+    {"file": "graphics/lower_third_anna.svg", "start_in_output": 4.2, "duration": 5.0,
+     "anchor": "bottom-left", "margin": 0.05, "width": 0.45, "fade_in": 0.25, "fade_out": 0.25},
+    {"file": "edit/animations/slot_2/render.webm", "start_in_output": 12.0, "duration": 2.5,
+     "anchor": "right", "margin": 0.04, "width": 0.3}
   ],
+  "watermark": {"file": "brand:logo", "anchor": "top-right", "width": 0.10, "opacity": 0.8},
   "subtitles": "edit/master.srt",
   "total_duration_s": 87.4
 }
 ```
 
-`grade` is a preset name or raw ffmpeg filter. `overlays` are rendered animation clips. `subtitles` is optional and applied LAST. `lut`, `lut_by_source` and a per-range `lut` are optional (see Color grade → LUTs).
+`grade` is a preset name or raw ffmpeg filter. `overlays` are rendered animation clips or graphics (`.svg`, `.png`, `.webm`/`.mov` with alpha, `.mp4`); `file` may be `brand:<name>` for the brand library. Optional overlay keys: `anchor` (`top-left` default, `top`, `top-right`, `left`, `center`, `right`, `bottom-left`, `bottom`, `bottom-right`), `margin` (≤1 = fraction of the frame's shorter side, else px), `x`/`y` (px, override anchor), `width`/`height` (≤1 = fraction of the frame, else px), `opacity` (0–1), `fade_in`/`fade_out` (seconds, alpha only), `opaque: true` (skip the alpha check for a deliberately opaque `.webm`/`.mov`). An entry without them renders as a full-size overlay at the top-left, as before. `watermark` is optional, only when the user asked for one: missing keys come from `brand.json`; `from`/`to` (seconds) limit it, e.g. to stop before an end card; it sits under every other overlay. `subtitles` is optional and applied LAST. `lut`, `lut_by_source` and a per-range `lut` are optional (see Color grade → LUTs).
 
 ## Styles — learn from reference videos (when the user has references)
 

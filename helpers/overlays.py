@@ -200,3 +200,57 @@ def plan_overlays(overlays: list[dict], frame_w: int, frame_h: int, output_durat
                                  "while subtitles are on: check it doesn't cover them")
     plan.out_label = current
     return plan
+
+
+# -------- brand library ------------------------------------------------------
+
+
+def init_brand(src_files: list[Path], palette: list[str] | None, fonts: list[Path] | None) -> Path:
+    """Copy the user's logos (and fonts) into the brand library and write brand.json.
+
+    An existing brand.json is kept: only missing keys are filled in.
+    """
+    import shutil
+
+    bd = svg_still.brand_dir()
+    (bd / "fonts").mkdir(parents=True, exist_ok=True)
+    for f in src_files:
+        shutil.copy2(f, bd / Path(f).name)
+    for f in fonts or []:
+        shutil.copy2(f, bd / "fonts" / Path(f).name)
+
+    bj = bd / "brand.json"
+    data = json.loads(bj.read_text(encoding="utf-8")) if bj.exists() else {}
+    if palette and not data.get("palette"):
+        data["palette"] = list(palette)
+    data.setdefault("palette", [])
+    names = sorted(p.name for p in (bd / "fonts").iterdir() if p.suffix.lower() in svg_still.FONT_EXTS)
+    data["fonts"] = sorted(set(data.get("fonts") or []) | set(names))
+    wm = data.setdefault("watermark", {})
+    defaults = {k: v for k, v in WATERMARK_DEFAULTS.items() if k not in ("from", "to")}
+    if src_files:
+        defaults["file"] = f"brand:{Path(src_files[0]).stem}"
+    for k, v in defaults.items():
+        wm.setdefault(k, v)
+    bj.write_text(json.dumps(data, indent=2), encoding="utf-8")
+    return bd
+
+
+def main() -> None:
+    import argparse
+
+    ap = argparse.ArgumentParser(description="Overlay helpers")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    ib = sub.add_parser("init-brand", help="Store logos, palette and fonts in the brand library")
+    ib.add_argument("logos", type=Path, nargs="+", help="Logo files; the first is the default watermark")
+    ib.add_argument("--palette", default=None, help='Comma-separated colours, e.g. "#112233,#ffcc00"')
+    ib.add_argument("--font", type=Path, action="append", default=[], help="Font file (repeatable)")
+    args = ap.parse_args()
+    palette = [c.strip() for c in args.palette.split(",") if c.strip()] if args.palette else None
+    bd = init_brand(args.logos, palette, args.font)
+    print(f"brand library: {bd}")
+    print((bd / "brand.json").read_text(encoding="utf-8"))
+
+
+if __name__ == "__main__":
+    main()

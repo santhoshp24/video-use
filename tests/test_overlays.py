@@ -163,5 +163,26 @@ class CaptionZone(Base):
         self.assertEqual(self.plan([{**e, "anchor": "bottom-left"}], subtitles=False).warnings, [])
 
 
+class BrandInit(Base):
+    def test_init_brand_creates_library(self):
+        logo, white, font = self.svg("logo.svg"), self.svg("logo-white.svg"), self.d / "Brand.ttf"
+        font.write_bytes(b"not really a font")
+        bd = ov.init_brand([logo, white], ["#112233"], [font])
+        self.assertEqual(bd, self.brand)
+        for name in ("logo.svg", "logo-white.svg", "fonts/Brand.ttf"):
+            self.assertTrue((self.brand / name).exists(), name)
+        data = json.loads((self.brand / "brand.json").read_text())
+        self.assertEqual(data["watermark"]["file"], "brand:logo")
+        self.assertEqual(data["palette"], ["#112233"])
+        self.assertEqual(data["fonts"], ["Brand.ttf"])
+
+    def test_init_brand_keeps_existing_json(self):
+        (self.brand / "brand.json").write_text(json.dumps({"watermark": {"opacity": 0.5}}))
+        ov.init_brand([self.svg("logo.svg")], None, None)
+        data = json.loads((self.brand / "brand.json").read_text())
+        self.assertEqual(data["watermark"]["opacity"], 0.5)
+        self.assertEqual(data["watermark"]["file"], "brand:logo")
+
+
 if __name__ == "__main__":
     unittest.main()
