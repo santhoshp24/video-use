@@ -1,0 +1,177 @@
+"""Overlay entries from edl.json -> ffmpeg inputs and filter chains.
+
+Pure planning: no ffmpeg runs here (SVGs are rasterized through svg_still).
+render.py's build_final_composite feeds the result into its one composite pass,
+then adds subtitles LAST (Hard Rule 1). Every overlay keeps the setpts shift
+so its frame 0 lands at its window start (Hard Rule 4).
+
+Overlay entry keys (all optional except file/start_in_output/duration):
+    anchor   top-left | top | top-right | left | center | right |
+             bottom-left | bottom | bottom-right        (default top-left)
+    margin   <=1: fraction of the frame's shorter side; >1: pixels (default 0)
+    x, y     explicit top-left position in pixels; overrides anchor/margin
+    width    <=1: fraction of frame width; >1: pixels
+    height   <=1: fraction of frame height; >1: pixels
+    opacity  0-1 (default 1)
+    fade_in, fade_out   seconds, alpha only (default 0)
+    opaque   true: skip the alpha check for a deliberately opaque .webm/.mov
+
+file may be an .svg (rasterized at its on-screen size, cached in
+<edit>/graphics/cache/), a still image, a video, or brand:<name> for a file in
+the brand library (~/video-use-brand, or VIDEO_USE_BRAND).
+
+An entry using none of the new keys renders exactly as before.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import svg_still
+
+NEW_KEYS = {"anchor", "margin", "x", "y", "width", "height", "opacity", "fade_in", "fade_out"}
+IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp"}
+WATERMARK_DEFAULTS = {"file": "brand:logo", "anchor": "top-right", "width": 0.10, "opacity": 0.8,
+                      "margin": 0.04, "from": 0, "to": None}
+CAPTION_ZONE = 0.8  # graphics whose bottom edge falls below 80% of the frame meet the captions
+
+
+@dataclass
+class OverlayPlan:
+    inputs: list[str] = field(default_factory=list)
+    filters: list[str] = field(default_factory=list)
+    out_label: str = "[0:v]"
+    warnings: list[str] = field(default_factory=list)
+
+
+def resolve_file(spec: str, edit_dir: Path) -> Path:
+    if spec.startswith("brand:"):
+        name = spec[len("brand:"):]
+        tried = [svg_still.brand_dir() / f"{name}.svg", svg_still.brand_dir() / f"{name}.png"]
+        for p in tried:
+            if p.exists():
+                return p
+        raise FileNotFoundError(f"{spec}: not in the brand library (tried {tried[0]} and {tried[1]})")
+    p = Path(spec).expanduser()
+    return p if p.is_absolute() else (edit_dir / p).resolve()
+
+
+def classify(path: Path) -> str:
+    ext = path.suffix.lower()
+    if ext == ".svg":
+        return "svg"
+    return "image" if ext in IMAGE_EXTS else "video"
+
+
+def expand_watermark(wm: dict | bool, output_duration: float) -> dict:
+    merged = dict(WATERMARK_DEFAULTS)
+    bj = svg_still.brand_dir() / "brand.json"
+    if bj.exists():
+        merged.update(json.loads(bj.read_text(encoding="utf-8")).get("watermark") or {})
+    if isinstance(wm, dict):
+        merged.update(wm)
+    start = float(merged.pop("from") or 0)
+    to = merged.pop("to")
+    end = float(to) if to is not None else output_duration
+    merged["start_in_output"] = start
+    merged["duration"] = end - start
+    return merged
+
+
+def _px(value, frame: int) -> int | None:
+    if value is None:
+        return None
+    v = float(value)
+    return round(v * frame) if v <= 1 else round(v)
+
+
+def _position(e: dict, fw: int, fh: int) -> tuple[str, str]:
+    if "x" in e or "y" in e:
+        return str(round(float(e.get("x", 0)))), str(round(float(e.get("y", 0))))
+    m = _px(e.get("margin", 0), min(fw, fh)) or 0
+    a = str(e.get("anchor", "top-left")).lower()
+    x = (f"{m}" if "left" in a else f"main_w-overlay_w-{m}" if "right" in a else "(main_w-overlay_w)/2")
+    y = (f"{m}" if "top" in a else f"main_h-overlay_h-{m}" if "bottom" in a else "(main_h-overlay_h)/2")
+    return x, y
+
+
+def _in_caption_zone(e: dict, fh: int, height_px: int | None) -> bool:
+    limit = CAPTION_ZONE * fh
+    if "y" in e:
+        return height_px is not None and float(e["y"]) + height_px > limit
+    if "x" in e:
+        return False
+    a = str(e.get("anchor", "top-left")).lower()
+    if "bottom" in a:
+        return True
+    if "top" in a:
+        return False
+    return height_px is not None and (fh + height_px) / 2 > limit
+
+
+def _rasterize_cached(svg: Path, w: int, h: int, edit_dir: Path) -> Path:
+    digest = hashlib.sha1(svg.read_bytes()).hexdigest()[:10]
+    out = (edit_dir / "graphics" / "cache").resolve() / f"{svg.stem}_{digest}_{w}x{h}.png"
+    if not out.exists():
+        svg_still.rasterize(svg, out, width=w, height=h)
+    return out
+
+
+def plan_overlays(overlays: list[dict], frame_w: int, frame_h: int, output_duration: float,
+                  edit_dir: Path, watermark: dict | bool | None = None, subtitles: bool = False,
+                  base_label: str = "[0:v]") -> OverlayPlan:
+    entries = ([expand_watermark(watermark, output_duration)] if watermark else []) + list(overlays)
+    plan = OverlayPlan(out_label=base_label)
+    current = base_label
+    for i, e in enumerate(entries, start=1):
+        path = resolve_file(str(e["file"]), edit_dir)
+        kind = classify(path)
+        t = float(e["start_in_output"])
+        end = min(t + float(e["duration"]), output_duration)
+        styled = kind == "svg" or bool(NEW_KEYS & e.keys())
+        w_px, h_px = _px(e.get("width"), frame_w), _px(e.get("height"), frame_h)
+
+        parts = [f"setpts=PTS-STARTPTS+{t}/TB"]
+        shown_h = h_px
+        if kind == "svg":
+            sw, sh = svg_still.target_size(path, w_px, h_px)
+            path, shown_h = _rasterize_cached(path, sw, sh, edit_dir), sh
+        if kind in ("svg", "image"):
+            plan.inputs += ["-loop", "1", "-t", f"{end - t:.3f}", "-i", str(path)]
+        elif path.suffix.lower() == ".webm":
+            plan.inputs += ["-c:v", "libvpx-vp9", "-i", str(path)]
+        else:
+            plan.inputs += ["-i", str(path)]
+
+        if styled:
+            parts.append("format=rgba")
+            if kind != "svg" and (w_px or h_px):
+                if w_px and h_px:
+                    parts.append(f"scale={w_px}:{h_px}:force_original_aspect_ratio=decrease")
+                else:
+                    parts.append(f"scale={w_px or -1}:{h_px or -1}")
+            opacity = float(e.get("opacity", 1))
+            if opacity < 1:
+                parts.append(f"colorchannelmixer=aa={opacity:g}")
+            fi, fo = float(e.get("fade_in", 0)), float(e.get("fade_out", 0))
+            if fi > 0:
+                parts.append(f"fade=t=in:st={t:.3f}:d={fi:.3f}:alpha=1")
+            if fo > 0:
+                parts.append(f"fade=t=out:st={end - fo:.3f}:d={fo:.3f}:alpha=1")
+        plan.filters.append(f"[{i}:v]{','.join(parts)}[a{i}]")
+
+        pos = ""
+        if styled:
+            x, y = _position(e, frame_w, frame_h)
+            pos = f"x={x}:y={y}:"
+        plan.filters.append(f"{current}[a{i}]overlay={pos}enable='between(t,{t:.3f},{end:.3f})'[v{i}]")
+        current = f"[v{i}]"
+
+        if subtitles and styled and _in_caption_zone(e, frame_h, shown_h):
+            plan.warnings.append(f"{Path(str(e['file'])).name} sits in the caption zone (bottom 20%) "
+                                 "while subtitles are on: check it doesn't cover them")
+    plan.out_label = current
+    return plan
