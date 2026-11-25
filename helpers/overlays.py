@@ -81,6 +81,31 @@ def expand_watermark(wm: dict | bool, output_duration: float) -> dict:
     return merged
 
 
+def check_overlay_alpha(path: Path) -> None:
+    """A .webm/.mov overlay must carry alpha, or it would composite as an opaque box."""
+    ext = path.suffix.lower()
+    if ext not in (".webm", ".mov"):
+        return
+    import subprocess
+
+    out = subprocess.run(
+        ["ffprobe", "-v", "error", "-select_streams", "v:0",
+         "-show_entries", "stream=pix_fmt:stream_tags", "-of", "json", str(path)],
+        capture_output=True, text=True, check=True,
+    )
+    streams = json.loads(out.stdout).get("streams") or [{}]
+    s = streams[0]
+    if ext == ".webm":
+        tags = {k.lower(): str(v) for k, v in (s.get("tags") or {}).items()}
+        ok = tags.get("alpha_mode") == "1"
+    else:
+        pf = s.get("pix_fmt", "")
+        ok = pf.startswith(("yuva", "gbra")) or pf in ("argb", "rgba", "abgr", "bgra", "rgba64le", "bgra64le")
+    if not ok:
+        raise RuntimeError(f"{path.name} has no alpha channel: re-render it with transparency "
+                           "(HyperFrames: --format webm), or set \"opaque\": true if it is meant to be opaque")
+
+
 def _px(value, frame: int) -> int | None:
     if value is None:
         return None

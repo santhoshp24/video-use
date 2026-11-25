@@ -691,18 +691,36 @@ def apply_loudnorm_two_pass(
 # -------- Final compositing (Rule 1 + Rule 4) -------------------------------
 
 
+def probe_video(path: Path) -> tuple[int, int, float]:
+    """Width, height and duration (seconds) of a video's first video stream."""
+    out = subprocess.run(
+        ["ffprobe", "-v", "error", "-select_streams", "v:0",
+         "-show_entries", "stream=width,height:format=duration", "-of", "json", str(path)],
+        capture_output=True, text=True, check=True,
+    )
+    info = json.loads(out.stdout)
+    stream = info["streams"][0]
+    return int(stream["width"]), int(stream["height"]), float(info["format"]["duration"])
+
+
 def build_final_composite(
     base_path: Path,
     overlays: list[dict],
     subtitles_path: Path | None,
     out_path: Path,
     edit_dir: Path,
+    watermark: dict | bool | None = None,
 ) -> None:
-    """Final pass: base → overlays (PTS-shifted) → subtitles LAST → out.
+    """Final pass: base → watermark → overlays (PTS-shifted) → subtitles LAST → out.
 
-    If there are no overlays and no subtitles, just copy base to out.
+    Overlay placement, sizing, fades and SVG rasterizing live in overlays.py.
+    If there are no overlays, no watermark and no subtitles, just copy base to out.
     """
-    has_overlays = bool(overlays)
+    if str(Path(__file__).resolve().parent) not in sys.path:
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import overlays as overlay_planner
+
+    has_overlays = bool(overlays) or bool(watermark)
     has_subs = subtitles_path is not None and subtitles_path.exists()
 
     if not has_overlays and not has_subs:
@@ -710,28 +728,18 @@ def build_final_composite(
         run(["ffmpeg", "-y", "-i", str(base_path), "-c", "copy", str(out_path)], quiet=True)
         return
 
-    inputs: list[str] = ["-i", str(base_path)]
+    width, height, duration = probe_video(base_path)
     for ov in overlays:
-        ov_path = resolve_path(ov["file"], edit_dir)
-        inputs += ["-i", str(ov_path)]
+        if not ov.get("opaque"):
+            overlay_planner.check_overlay_alpha(overlay_planner.resolve_file(str(ov["file"]), edit_dir))
+    plan = overlay_planner.plan_overlays(overlays, width, height, duration, edit_dir,
+                                         watermark=watermark, subtitles=has_subs)
+    for warning in plan.warnings:
+        print(f"  warning: {warning}")
 
-    filter_parts: list[str] = []
-    # PTS-shift every overlay so its frame 0 lands at start_in_output
-    for idx, ov in enumerate(overlays, start=1):
-        t = float(ov["start_in_output"])
-        filter_parts.append(f"[{idx}:v]setpts=PTS-STARTPTS+{t}/TB[a{idx}]")
-
-    # Chain overlays on top of base
-    current = "[0:v]"
-    for idx, ov in enumerate(overlays, start=1):
-        t = float(ov["start_in_output"])
-        dur = float(ov["duration"])
-        end = t + dur
-        next_label = f"[v{idx}]"
-        filter_parts.append(
-            f"{current}[a{idx}]overlay=enable='between(t,{t:.3f},{end:.3f})'{next_label}"
-        )
-        current = next_label
+    inputs: list[str] = ["-i", str(base_path), *plan.inputs]
+    filter_parts: list[str] = list(plan.filters)
+    current = plan.out_label
 
     # Subtitles LAST — Rule 1
     if has_subs:
@@ -763,7 +771,8 @@ def build_final_composite(
         str(out_path),
     ]
     print(f"compositing → {out_path.name}")
-    print(f"  overlays: {len(overlays)}, subtitles: {'yes' if has_subs else 'no'}")
+    print(f"  overlays: {len(overlays)}, watermark: {'yes' if watermark else 'no'}, "
+          f"subtitles: {'yes' if has_subs else 'no'}")
     subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
 
 
@@ -855,11 +864,11 @@ def main() -> None:
     overlays = edl.get("overlays") or []
     if args.no_loudnorm:
         # Composite directly to final output
-        build_final_composite(base_path, overlays, subs_path, out_path, edit_dir)
+        build_final_composite(base_path, overlays, subs_path, out_path, edit_dir, watermark=edl.get("watermark"))
     else:
         # Composite to a temp file, then run loudnorm → final output
         tmp_composite = out_path.with_suffix(".prenorm.mp4")
-        build_final_composite(base_path, overlays, subs_path, tmp_composite, edit_dir)
+        build_final_composite(base_path, overlays, subs_path, tmp_composite, edit_dir, watermark=edl.get("watermark"))
         print("loudness normalization → social-ready (-14 LUFS / -1 dBTP / LRA 11)")
         apply_loudnorm_two_pass(tmp_composite, out_path, preview=args.draft)
         tmp_composite.unlink(missing_ok=True)
