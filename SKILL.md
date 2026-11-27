@@ -367,6 +367,24 @@ A *style* is the user's taste, learned from 3–5 videos they love and kept acro
 
 **References are for study only.** Never put a reference's footage, music or voice into an edit, and keep downloads inside the styles library. Their creators own them.
 
+## Generated clips (when the edit needs footage nobody shot)
+
+Video generation runs through the **fal MCP** when it is connected (tools `search_models`, `recommend_model`, `get_model_schema`, `get_pricing`, `submit_job`, `check_job`, `get_job_result`, `upload_file`). It hosts open models (Wan, LTX, HunyuanVideo) and commercial ones (Kling, Veo, Seedance) behind one account. If the tools are missing, say so and continue without generated footage. Do not improvise another provider.
+
+**When it earns a slot:** B-roll over a long explanation, an establishing or mood shot, an abstract visual behind a title, a hook visual, or a transition plate. **Not:** anything that passes as real footage of a real person, place, event or measurement, in particular a chart or data that the real data does not show. Generated clips illustrate, they never evidence. Instagram, YouTube and TikTok ask creators to label realistic AI-generated footage, so mention it to the user when a clip is photoreal.
+
+**Workflow:**
+
+1. **Plan the slot in the strategy.** Give its position in the output, its duration, what it shows, its role (overlay over narration, or its own EDL range), and the aspect to request: the edit's aspect, so nothing is cropped.
+2. **Pick the model with the user.** Use `recommend_model`/`search_models`, then `get_pricing`. State the price per clip and the total for all planned slots, and **wait for a yes before any paid run**. Each run costs money. For drafts, start on a cheap, fast model (LTX class). Move to a stronger one (Kling, Veo, Wan large) only for the takes that survive.
+3. **Prompt like a shot list.** Write the subject, action, camera move, lens/shot size, light, palette and duration, in the style's palette if one is set. For continuity with real footage, use image-to-video from a frame of the edit (`timeline_view.py`, or an ffmpeg frame grab, then `upload_file`).
+4. **Run long jobs async.** Use `submit_job`, then `check_job`, then `get_job_result`. Never resubmit to see progress, because that bills a new job.
+5. **Conform at once.** Result URLs expire. Run `conform.py <url> --edit-dir <edit> --like <a source take> --name <slot> --meta '{"model":…,"prompt":…,"request_id":…,"cost_usd":…}'`. It downloads the clip and keeps the original. It writes `edit/generated/<slot>.mp4` at the edit's size and fps, with a silent 48 kHz track when the clip has none, plus `<slot>.json`. `--fit crop|pad|blur` handles an aspect mismatch, and `--trim a:b` keeps part of the clip. **Never put a raw generated file in the EDL.** A silent source makes a segment with no audio and breaks the concat. A different size breaks concat and overlays.
+6. **Use it.** As an **overlay**, the narration keeps playing: add an `overlays` entry with `file: generated/<slot>.mp4`, `start_in_output` and `duration`. As a **range**, it replaces picture and sound: add it to `sources`, cut it like any take, and plan the music or voiceover under it.
+7. **Log it.** In `project.md`, record each generated slot with its model, prompt, cost and the sidecar path. Report the session's total generation spend with the preview.
+
+Look at every generated clip before using it (`timeline_view.py` on the conformed file). Check for warped hands and faces, garbled text, flicker and wrong physics. Re-generate or drop the clip. Never ship a clip you have not looked at.
+
 ## Memory — `project.md`
 
 Append one section per session at `<edit>/project.md`:
